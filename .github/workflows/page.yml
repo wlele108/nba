@@ -1,0 +1,100 @@
+# GitHub keeps the page up to date while your Mac is closed. What a run does: scripts/takeover.py in the private copy.
+# This file belongs into the branch "timer" of the page's public repository, because GitHub charges nothing for computer time there.
+# The keys on your Mac may not change it there: after an edit, log in with gh once and run scripts/phone.py helper <gh>
+#
+# A run looks, makes the page if there is something new, and then starts the next run. That one waits first: 15 minutes, at night an hour. It
+# waits in front of an "environment" with a waiting time (phone.py helper makes them), which uses no machine. GitHub's own clock would be
+# simpler, but it skips turns: on December 24, 2026 it started none of seven. So it is only the second way in, once an hour, and every new
+# page, the Mac's too, is the third: they make sure that a next run is waiting.
+name: Page
+
+on:
+  workflow_dispatch:
+    inputs:
+      wait:
+        description: Minutes to wait first (15 or 60; 0 makes a page now)
+        default: "0"
+  page_build:
+  schedule:
+    - cron: "41 * * 1-6,10-12 *"
+
+permissions:
+  actions: write
+
+jobs:
+  wait:
+    name: Wait
+    if: github.event_name == 'workflow_dispatch' && inputs.wait != '0'
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    environment:
+      name: wait-${{ inputs.wait }}
+      deployment: false
+    steps:
+      - run: "true"
+
+  page:
+    name: Look, and make the page if there is something new
+    needs: wait
+    if: github.event_name == 'workflow_dispatch' && !failure() && !cancelled()
+    concurrency:
+      group: page
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      wait: ${{ steps.look.outputs.wait }}
+    env:
+      TZ: America/New_York
+      NOW: ${{ inputs.wait == '0' && 'yes' || 'no' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ secrets.COPY }}
+          ssh-key: ${{ secrets.COPY_KEY }}
+          sparse-checkout: scripts
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - id: look
+        run: python scripts/takeover.py look
+
+      - if: steps.look.outputs.go == 'yes'
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ secrets.COPY }}
+          ssh-key: ${{ secrets.COPY_KEY }}
+      - if: steps.look.outputs.go == 'yes'
+        run: (pip install -q uv && uv pip install -q --system -r requirements.txt) || pip install -q -r requirements.txt
+      - if: steps.look.outputs.go == 'yes'
+        run: python scripts/takeover.py page
+        env:
+          NBA_PHONE_DIR: ${{ runner.temp }}/page
+          NBA_BOX: ${{ secrets.NBA_BOX }}
+
+  next:
+    name: Make sure that another look follows
+    needs: page
+    if: always()
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      # never two in a row, and never one without its waiting time. In a public repository GitHub switches workflows off after 60 days
+      # without activity; "enable" keeps this one on
+      - run: |
+          if [ "$WAIT" = no ]; then echo "No games until October, so the looks end here"; exit 0; fi
+          for try in 1 2 3 4 5 6; do
+            if others=$(gh api "$PAGE/runs?event=workflow_dispatch&per_page=20" --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID and .status != \"completed\")] | length") &&
+               timer=$(gh api "$REPO/environments/wait-$WAIT" --jq '[.protection_rules[].wait_timer // 0] | max // 0'); then
+              if [ "$others" != 0 ]; then echo "The next look is already waiting"; break; fi
+              if [ "$timer" != "$WAIT" ]; then echo "The waiting time is missing, so nothing is started"; break; fi
+              if gh api -X POST "$PAGE/dispatches" -f ref=timer -f "inputs[wait]=$WAIT"; then echo "The next look comes in $WAIT minutes"; break; fi
+            fi
+            sleep "${PAUSE:-20}"
+          done
+          gh api -X PUT "$PAGE/enable" || true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: repos/${{ github.repository }}
+          PAGE: repos/${{ github.repository }}/actions/workflows/page.yml
+          WAIT: ${{ needs.page.outputs.wait || '15' }}
