@@ -1,0 +1,75 @@
+# The models learn again: every summer when a season is over, and whenever somebody presses "Run workflow". What a run does: scripts/retrain.py in
+# the private copy. This file lies in the branch "timer" of the page's public repository, next to page.yml, because GitHub charges nothing for computer
+# time there. The keys on your Mac may not change it there: after an edit, log in with gh once and run scripts/phone.py helper <gh>
+name: Learn again
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3,9,15,21 * 6-12 *"      # four chances a day: the clock there leaves many out
+
+permissions: {}
+
+concurrency:
+  group: learn
+  cancel-in-progress: false
+
+env:
+  TZ: America/New_York
+  NOW: ${{ github.event_name == 'workflow_dispatch' && 'yes' || 'no' }}
+
+jobs:
+  look:
+    name: Look whether it is time
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      go: ${{ steps.look.outputs.go }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ secrets.COPY }}
+          ssh-key: ${{ secrets.COPY_KEY }}
+          sparse-checkout: scripts
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - id: look
+        run: python scripts/retrain.py look
+
+  # one machine may run for six hours, and none has a graphics chip: so three share the work, the first two at the same time
+  parts:
+    name: Learn, part ${{ matrix.part }}
+    needs: look
+    if: needs.look.outputs.go == 'yes'
+    strategy:
+      matrix:
+        part: [1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ secrets.COPY }}
+          ssh-key: ${{ secrets.COPY_KEY }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install -q uv && uv pip install -q --system -r requirements.txt && uv pip install -q --system torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: python scripts/retrain.py github ${{ matrix.part }}
+
+  rest:
+    name: Learn, part 3
+    needs: parts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ secrets.COPY }}
+          ssh-key: ${{ secrets.COPY_KEY }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install -q uv && uv pip install -q --system -r requirements.txt && uv pip install -q --system torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: python scripts/retrain.py github 3
